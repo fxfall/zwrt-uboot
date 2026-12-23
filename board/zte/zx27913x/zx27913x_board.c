@@ -31,7 +31,7 @@
 DECLARE_GLOBAL_DATA_PTR;
 
 struct zwrt_ip_record __used __aligned(8) g_ip_cfg = {
-	.magic    = { 'Z', 'W', 'R', 'T', 'I', 'P', '0', '\0' },
+	.magic    = { 'G', '7', '6', '1', '5', 'I', 'P', '\0' },
 	.ip       = { 192, 168, 1, 1 },
 	.reserved = 0,
 };
