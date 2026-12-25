@@ -16,6 +16,8 @@ on:
       - 'tools/zwrt_zte/zwrt_boards_manifest.json'
       - 'board/zte/zx27913x/profiles/select.h'
       - 'board/zte/zx27913x/Kconfig.boards'
+      - 'board/zte/zx27913x/**'
+      - 'drivers/net/zte_zx27913x_eth.c'
       - 'arch/arm/dts/Makefile'
 
 permissions:

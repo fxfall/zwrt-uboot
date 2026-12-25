@@ -333,10 +333,17 @@ void zx_pinctrl_mux_mdio0(void)
 	/* ZX279132 mdio0_pins: p2-16, p2-17 = pins 41, 42 -> mux 0 */
 	(void)zx_pinctrl_set_pin_mux(41U, 0U, false);
 	(void)zx_pinctrl_set_pin_mux(42U, 0U, false);
-#else
-	/* ZX279133 mdio0_pins: p2-10, p2-11 = pins 35, 36 -> mux 0 */
+#elif BOARD_IS_ZX279131
+	/* ZX279131 mdio0_pins: pins 35, 36 -> keep legacy mux 0 */
 	(void)zx_pinctrl_set_pin_mux(35U, 0U, false);
 	(void)zx_pinctrl_set_pin_mux(36U, 0U, false);
+#else
+	/* ZX279133 mdio0_pins (p2-10/p2-11 = pins 35/36, non-uniform widths):
+	 * stock U-Boot GE init writes 0x10e20008 bits[15:12]=0xE + clears [19:16]:
+	 * pin35 (bits 13:14, width 2) = 3 (MDC), pin36 (bits 15:17, width 3) = 1 (MDIO).
+	 */
+	(void)zx_pinctrl_set_pin_mux(35U, 3U, false);
+	(void)zx_pinctrl_set_pin_mux(36U, 1U, false);
 #endif
 }
 
