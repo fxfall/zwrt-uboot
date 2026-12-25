@@ -386,6 +386,8 @@ python3 tools/zwrt_zte/test_zwrt_uboot_host.py "out/u-boot-zwrt-${SLUG}.uimg"
   - `ZTE ZXHN G7615AV5`（`zte_g7615av5`：`ZX279133` + SPI-NAND + `3m` + `ZX279201` + `MDIO0 RTL8221B@1` 2.5G + 3×1G）：单文件安装器刷写、按键/远程打断、`zwrtip`、2.5G/1G 全网口 HTTP/DHCP/Telnet 与正常链式引导 Linux 全通过。
   - `ZTE ZXHN F7005MV3`（`zte_f7005mv3`：`ZX279133` + SPI-NAND + `3m` + 直连 `MDIO0 RTL8221B@1` 2.5G + 3×1G）：单文件安装器刷写、WebUI Failsafe 恢复、网络与正常引导 Linux 全通过。
   - `Star SG350H`（`zte_sg350h`：`ZX279133` + 256 MiB Kioxia Denali 并行 NAND + `2m-512k` + `MDIO1 GPY211C@7` 2.5G + 3×1G + `mtd-concat`）：单文件安装器刷写、`Reset` 键 / TTL 串口打断、2.5G LAN1 与千兆 LAN2~4 全通、`zwrtip`/WebUI 双槽更新持久化、PSCI Stage-2 捕获与正常引导 Linux 全通过。
+  - `Skyworth SK-D849L`（`zte_sk_d849l`：`ZX279133` + 256 MiB `W25N02KVZEIR` SPI-NAND + `2m` + **4× 内部 GE PHY `0x0a..0x0d`（MDIO0），无 2.5G 外置 PHY**，`has_ext_lan1=0` / `has_ge_port0=1`，12 路 GPIO LED，reset(IO0) + WPS(IO23) 键）：单文件安装器双槽刷写（原厂 S1/S2 不动）、按原厂 GE 初始化补齐 MDIO 时钟分频 / POR / 引脚 mux 后 LAN 口起链路（`active mask=0x8`，Linux 下 eth0~eth3 全 carrier）、`zwrtboot auto` 链式引导原厂 Linux 4.19.136 并自动恢复 `spi-nand` 15 个动态分区（`/dev/mtdblock2/4/5` 全部挂载）、Web/Telnet 正常。
+    - 适配要点：`LSP1_CRM+0x04/+0x08` 整写 `0x1381b`（MDIO 2.5 MHz，原 RMW 未设分频导致 GE PHY 全不应答）、`0x10e20008` 的 MDIO0 引脚 mux（pin35=3 MDC / pin36=1 MDIO）、原厂 `0x702bc` 的 `TOPCRM+0x4c` / `0x10e000c0` / GE PHY 调优序列；FIT 引导时把 DTB `zxic,zx-spifc` 节点由 `disabled` 改为 `okay`，使原厂内核按 `/part@256` 建 15 个动态分区（cmdline 与库存一致，无需 `mtdparts=`）。
 
 - **🧪 已按同族硬件推演适配并通过编译/宿主仿真，待真机 TTL 内存首测反馈**：
   > **⚠️ 未经实机证实的机器请务必优先由有 TTL 串口的条件按「四、TTL 串口零风险测试教程」执行 `tftpboot 0x81000000` 纯内存测试（0 字节写 Flash）**，确认 Flash 识别、全网口/WebUI 与引导 Linux 均正常后再执行 `--flash`；若已刷入但无法进 Web，按 **「四.5」** 在原厂 U-Boot TTL 读取 `ub_orig_bootcmd` 即可秒级还原。
@@ -396,9 +398,8 @@ python3 tools/zwrt_zte/test_zwrt_uboot_host.py "out/u-boot-zwrt-${SLUG}.uimg"
     - `zte_sg651h`（SG651H：SPI-NAND + `MDIO1 YT8821@5` 高有效复位 + `ubi-part0/1`）、`zte_sg659hz`（SG659HZ：SPI-NAND + `MDIO1 YT8821@5` C22/C45 低有效复位 + `ubiconcat0..2`）
   - **中国移动 CMCC / CMDC `ZX279133` `2m` 系列（3 款，支持 Denali 并行 NAND / 双 Strap 自适应）**：
     - `zte_fxm6000`（CMCC FXM6000：Denali NAND + `ZX279201` + `MDIO1 YT8821@5`）、`zte_dcmg150`（CMDC DCMG150：Denali NAND + `ZX279201` + `MDIO1 YT8821@5`）、`zte_hx5_9salite`（CMDC HX5-9saLite：Denali/SPI-NAND 双 Strap 自适应 + 直连 `MDIO1 RTL8221B@5`）
-  - **创维 Skyworth `ZX279133` `2m` 系列（6 款，SPI-NAND；849L 为 4×GE 无外置 PHY）**：
-    - `zte_d849n_cu`（SK-D849N-CU）、`zte_sk_d840l`（SK-D840L）、`zte_sk_d840n`（SK-D840N）、`zte_sk_d841n`（SK-D841N）、`zte_sk_d847n`（SK-D847N）——均直连 `MDIO1 RTL8221B@5`
-    - `zte_sk_d849l`（SK-D849L：依据原厂完整 256 MiB 备份 + 实机 telnet 交叉验证精确适配，vid=0 TDY09 V1.0，**4× 内部 GEPHY 0xa–0xd，无 2.5G 外置 PHY，`has_ext_lan1=0` / `has_ge_port0=1`**；opsd 高有效、无 txp，待真机 TTL 内存首测）
+  - **创维 Skyworth `ZX279133` `2m` 系列（5 款，SPI-NAND + 直连 `MDIO1 RTL8221B@5`）**：
+    - `zte_d849n_cu`（SK-D849N-CU）、`zte_sk_d840l`（SK-D840L）、`zte_sk_d840n`（SK-D840N）、`zte_sk_d841n`（SK-D841N）、`zte_sk_d847n`（SK-D847N）
   - **`ZX279132` `3m` 系列（4 款，SPI-NAND + 直连 XMAC1 `MDIO0 RTL8221B@1`）**：
     - `zte_g7615`（ZTE G7615 V1）、`zte_g7615a`（ZTE G7615A，`74HC595` 移位寄存器灯板）、`zte_cmdc_hx5_fm1pro`（CMDC HX5-FM1Pro 双 UBI）、`zte_zte_hx5_fm1pro`（ZTE HX5-FM1Pro 单 UBI）
   - **未知单板通用只读探针（2 款，100% 物理写锁死）**：`zte_zx279133_probe`、`zte_zx279132_probe`
