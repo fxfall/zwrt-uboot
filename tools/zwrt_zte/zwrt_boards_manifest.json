@@ -3540,7 +3540,7 @@
       ],
       "kconfig_sym": "ZWRT_BOARD_SG651H",
       "dts_file": "zx279133-star-sg651h.dts",
-      "dts_sha256": "1f14ec17b9887556ca685d9bc8f9afc221a97fdec3580d7a8e89e5df60e6485a",
+      "dts_sha256": "ad108cfa71bf1a2bf224fcecb511f86e90ad84e537e01c9ae8882fa8e0e6251c",
       "uboot_dts_stem": "zx279133-star-sg651h-uboot",
       "model": "STAR SG651H",
       "compatibles": [
@@ -3582,7 +3582,7 @@
         4
       ],
       "phy_rst_gpio": 17,
-      "phy_rst_active_low": 0,
+      "phy_rst_active_low": 1,
       "phy_rst_release_only": 0,
       "pad_cfg": [],
       "led_is_sr": 0,
