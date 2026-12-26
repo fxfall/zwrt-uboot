@@ -99,5 +99,8 @@ struct zwrt_part_desc {
 #ifndef BOARD_RECOVERY_RESET_ONLY
 #define BOARD_RECOVERY_RESET_ONLY 0
 #endif
+#ifndef BOARD_GEPHY_LED_POLAR_INV
+#define BOARD_GEPHY_LED_POLAR_INV 0
+#endif
 
 #endif /* _ZWRT_BOARD_PROFILES_H_ */
