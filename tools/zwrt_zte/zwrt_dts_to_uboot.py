@@ -646,6 +646,7 @@ def parse_one_board(dts_path: str, include_dirs: list, colliding_models: set, ov
         "lan1_mux_oe_gpio": int(ovr.get("lan1_mux_oe_gpio", -1)),
         "lan1_mux_sel_gpio": int(ovr.get("lan1_mux_sel_gpio", -1)),
         "lan1_mux_sel_val": int(ovr.get("lan1_mux_sel_val", 0)),
+        "recovery_reset_only": 1 if ovr.get("recovery_reset_only") else 0,
         "sfc_cs_off": sfc_cs_off,
         "sfc_cs_mask": sfc_cs_mask,
         "has_zx279201": has_zx279201,
@@ -730,6 +731,7 @@ def make_probe_board(is_132: int) -> dict:
         "lan1_mux_oe_gpio": -1,
         "lan1_mux_sel_gpio": -1,
         "lan1_mux_sel_val": 0,
+        "recovery_reset_only": 0,
         "sfc_cs_off": 0x3c if is_132 else 0x2c,
         "sfc_cs_mask": 0x20000000,
         "has_zx279201": 0 if is_132 else 1,
@@ -1072,6 +1074,8 @@ def emit_one_profile_header(b: dict) -> str:
     if b.get("lan1_mux_sel_gpio", -1) >= 0:
         out.append(f'#define BOARD_LAN1_MUX_SEL_GPIO   ({b["lan1_mux_sel_gpio"]})')
         out.append(f'#define BOARD_LAN1_MUX_SEL_VAL    {b.get("lan1_mux_sel_val", 0)}')
+    if b.get("recovery_reset_only", 0):
+        out.append("#define BOARD_RECOVERY_RESET_ONLY 1")
     out.extend([
         f'#define BOARD_SFC_CS_OFF          0x{b["sfc_cs_off"]:02x}UL',
         f'#define BOARD_SFC_CS_MASK         0x{b["sfc_cs_mask"]:08x}U',
@@ -1288,6 +1292,9 @@ struct zwrt_part_desc {
 #endif
 #ifndef BOARD_LAN1_MUX_SEL_VAL
 #define BOARD_LAN1_MUX_SEL_VAL    0
+#endif
+#ifndef BOARD_RECOVERY_RESET_ONLY
+#define BOARD_RECOVERY_RESET_ONLY 0
 #endif
 
 #endif /* _ZWRT_BOARD_PROFILES_H_ */
