@@ -70,6 +70,7 @@ BOARD_ORDER = [
     "sk_d840n",
     "sk_d841n",
     "sk_d847n",
+    "sk_d849l",
     # ZX279132 3m boards
     "g7615",
     "g7615a",
