@@ -1,0 +1,317 @@
+# SPDX-License-Identifier: GPL-2.0+
+# Build and publish ALL ZWRT U-Boot targets declared in
+# tools/zwrt_zte/zwrt_boards_manifest.json (boards + *_probe + generic probes).
+#
+# Triggers:
+#   - push tag v*                 : full build + GitHub Release (auto)
+#   - workflow_dispatch           : full or filtered build, optional Release
+#
+# Outputs (per board zip, matching the well-known zwrt-uboot-artifacts layout):
+#   <slug>-<soc>-uboot2026.10-g<rev>.uimg / .sym   (formal ZWRT U-Boot)
+#   <slug>-<soc>-probe-ro-uboot2026.10-g<rev>.uimg / .sym
+#   zwrt-uboot-install-<slug>                      (embeds FORMAL .uimg)
+#   zwrt-bootctl-linux-arm64
+#   SHA256SUMS.txt
+
+name: Release All ZWRT U-Boot
+
+on:
+  workflow_dispatch:
+    inputs:
+      boards:
+        description: "Optional space-separated board slugs (empty = ALL targets from manifest)"
+        required: false
+        default: ""
+      publish_release:
+        description: "Create/update a GitHub Release with per-board zips"
+        required: false
+        type: boolean
+        default: true
+      release_tag:
+        description: "Release tag (empty = uboot-<short_sha>)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-all-uboot-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CROSS_COMPILE: aarch64-linux-gnu-
+  STRIP: aarch64-linux-gnu-strip
+  SHARD_COUNT: "8"
+
+jobs:
+  plan:
+    name: Discover all build targets
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      total: ${{ steps.plan.outputs.total }}
+      targets_json: ${{ steps.plan.outputs.targets_json }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build target list and shards
+        id: plan
+        shell: bash
+        env:
+          BOARDS_INPUT: ${{ inputs.boards }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' > all_targets.txt
+          import json
+          m = json.load(open("tools/zwrt_zte/zwrt_boards_manifest.json", encoding="utf-8"))
+          for b in m["boards"]:
+              print(b["slug"])
+              print(b["slug"] + "_probe")
+          for p in m["generic_probe_targets"]:
+              print(p["slug"])
+          PY
+
+          if [[ -n "${BOARDS_INPUT// /}" ]]; then
+            read -r -a FILTER <<< "$BOARDS_INPUT"
+            : > targets.txt
+            for f in "${FILTER[@]}"; do
+              if grep -qx "$f" all_targets.txt; then
+                echo "$f" >> targets.txt
+              else
+                echo "::warning::Unknown target slug: $f"
+              fi
+              if [[ "$f" != *_probe ]] && grep -qx "${f}_probe" all_targets.txt; then
+                echo "${f}_probe" >> targets.txt
+              fi
+            done
+          else
+            cp all_targets.txt targets.txt
+          fi
+
+          mapfile -t TARGETS < <(awk '!seen[$0]++' targets.txt)
+          if (( ${#TARGETS[@]} == 0 )); then
+            echo "::error::No valid build targets selected"
+            exit 1
+          fi
+
+          # Interleave targets across shards so every shard gets a similar workload.
+          python3 - "$SHARD_COUNT" "${TARGETS[@]}" > shards.json <<'PY'
+          import json, sys
+          n = max(1, int(sys.argv[1]))
+          items = sys.argv[2:]
+          chunks = [items[i::n] for i in range(n)]
+          chunks = [c for c in chunks if c]
+          print(json.dumps(
+              [{"shard": i + 1, "targets": " ".join(c)} for i, c in enumerate(chunks)],
+              separators=(",", ":")))
+          PY
+
+          echo "shards=$(cat shards.json)" >> "$GITHUB_OUTPUT"
+          echo "total=${#TARGETS[@]}" >> "$GITHUB_OUTPUT"
+          echo "targets_json=$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1:]))' "${TARGETS[@]}")" >> "$GITHUB_OUTPUT"
+          echo "Planned ${#TARGETS[@]} targets in $(python3 -c 'import json;print(len(json.load(open("shards.json"))))') shards"
+
+  build:
+    name: Build shard ${{ matrix.shard }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross \
+            libssl-dev libgnutls28-dev uuid-dev swig device-tree-compiler \
+            python3 python3-dev python3-setuptools python3-pyelftools
+
+      - name: Verify board profile generator reproducibility
+        run: |
+          set -euo pipefail
+          python3 tools/zwrt_zte/zwrt_dts_to_uboot.py --uboot-root .
+          git diff --exit-code
+
+      - name: Build targets in shard
+        env:
+          BOARDS_FILTER: ${{ matrix.targets }}
+          JOBS: "4"
+        run: |
+          set -euxo pipefail
+          bash tools/zwrt_zte/build_all_zwrt_zte.sh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-shard-${{ matrix.shard }}
+          path: |
+            out/*.uimg
+            out/*.sym
+            out/zwrt-bootctl-linux-arm64
+          if-no-files-found: error
+
+  package:
+    name: Package installers, zips and publish Release
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install installer toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu python3 zip
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: build-shard-*
+          path: out
+          merge-multiple: true
+
+      - name: Host regression tests on every .uimg
+        run: |
+          set -euo pipefail
+          python3 tools/zwrt_zte/test_zwrt_uboot_host.py out/*.uimg
+
+      - name: Build formal installers and per-board release archives
+        env:
+          GIT_REV: ${{ github.sha }}
+          TARGET_COUNT: ${{ needs.plan.outputs.total }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p release
+
+          # Gather board slugs from FORMAL uimg names:
+          #   <slug>-<soc>-uboot2026.10-g<rev>.uimg
+          # Probe images are named ...-probe-ro-uboot2026.10-g<rev>.uimg and excluded here.
+          BOARDS=()
+          for u in out/*-zx27913?-uboot2026.10-g*.uimg; do
+            [[ "$u" == *probe-ro* ]] && continue
+            slug="${u##*/}"
+            slug="${slug%%-zx27913*}"
+            BOARDS+=("$slug")
+          done
+          mapfile -t BOARDS < <(printf '%s\n' "${BOARDS[@]}" | sort -u)
+          if (( ${#BOARDS[@]} == 0 )); then
+            echo "::error::No formal U-Boot .uimg found"
+            exit 1
+          fi
+          echo "Building installers for ${#BOARDS[@]} boards"
+
+          for slug in "${BOARDS[@]}"; do
+            uimg=""
+            for c in out/"${slug}"-zx27913?-uboot2026.10-g*.uimg; do
+              [[ "$c" == *probe-ro* ]] && continue
+              uimg="$c"
+              break
+            done
+            if [[ -z "$uimg" ]]; then
+              echo "::error::Missing formal .uimg for ${slug}"
+              exit 1
+            fi
+
+            # NOTE: --board is mandatory; installing the formal .uimg here avoids
+            # embedding the read-only probe image (the previous workflow could pick it).
+            bash tools/zwrt_zte/build_installer.sh \
+              --board "$slug" \
+              --cc "${CROSS_COMPILE}gcc" \
+              "$uimg" \
+              "out/zwrt-uboot-install-${slug}"
+            file "out/zwrt-uboot-install-${slug}"
+
+            stage="stage_${slug}"
+            mkdir -p "$stage"
+            cp "$uimg" "${uimg%.uimg}.sym" \
+               "out/zwrt-uboot-install-${slug}" \
+               out/zwrt-bootctl-linux-arm64 "$stage/"
+            for p in out/"${slug}"-zx27913?-probe-ro-uboot2026.10-g*.uimg; do
+              cp "$p" "${p%.uimg}.sym" "$stage/"
+            done
+            (
+              cd "$stage"
+              sha256sum * > SHA256SUMS.txt
+              zip -q "../release/zwrt-uboot-artifacts-${slug}.zip" *
+            )
+            rm -rf "$stage"
+          done
+
+          # Generic read-only probe targets (zx279133_probe / zx279132_probe)
+          GENERIC=(out/zx27913?-probe-uboot2026.10-g*.uimg)
+          if (( ${#GENERIC[@]} > 0 )); then
+            mkdir -p stage_generic
+            for p in "${GENERIC[@]}"; do
+              cp "$p" "${p%.uimg}.sym" stage_generic/
+            done
+            (
+              cd stage_generic
+              sha256sum * > SHA256SUMS.txt
+              zip -q "../release/zwrt-uboot-probes-only.zip" *
+            )
+            rm -rf stage_generic
+          fi
+
+          # Full archive containing every built file + unified checksums
+          (
+            cd out
+            files=(*.uimg *.sym zwrt-uboot-install-* zwrt-bootctl-linux-arm64)
+            sha256sum "${files[@]}" > SHA256SUMS.txt
+            zip -q "../release/zwrt-uboot-artifacts-all.zip" "${files[@]}" SHA256SUMS.txt
+          )
+
+          cat <<EOF > release/RELEASE_NOTES.md
+          ## ZWRT U-Boot 全机型自动构建
+
+          - Commit: \`${GIT_REV}\` (${GITHUB_SHA::7})
+          - Targets: ${TARGET_COUNT} (boards + *_probe + generic probes)
+          - Formal installers: ${#BOARDS[@]} boards, each embedding its **formal** .uimg
+          - Each \`zwrt-uboot-artifacts-<board>.zip\` includes formal/probe-ro .uimg + .sym,
+            \`zwrt-uboot-install-<board>\`, \`zwrt-bootctl-linux-arm64\` and \`SHA256SUMS.txt\`.
+          - Verify with \`sha256sum -c SHA256SUMS.txt\` after extraction.
+
+          > 未实机验证机型请先按 README「TTL 串口零风险测试教程」纯内存试跑，
+          > 确认 Flash / 网口 / 按键 / 内核引导正常后再执行 \`--flash\`。
+          EOF
+
+          ls -lh release/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-uboot-release-all
+          path: |
+            release/*.zip
+            release/RELEASE_NOTES.md
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release || github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || (github.event_name == 'push' && github.ref_name) || format('uboot-{0}', github.sha) }}
+        run: |
+          set -euo pipefail
+          TAG="$RELEASE_TAG"
+          if [[ "$TAG" == "$GITHUB_SHA" ]]; then
+            TAG="uboot-${GITHUB_SHA::7}"
+          fi
+          PRERELEASE=()
+          if [[ "$TAG" == *-* ]]; then PRERELEASE=(--prerelease); fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/*.zip --clobber
+            gh release edit "$TAG" --notes-file release/RELEASE_NOTES.md "${PRERELEASE[@]}"
+          else
+            gh release create "$TAG" release/*.zip \
+              --title "ZWRT U-Boot 2026.10 (${GITHUB_SHA::7})" \
+              --notes-file release/RELEASE_NOTES.md "${PRERELEASE[@]}"
+          fi
