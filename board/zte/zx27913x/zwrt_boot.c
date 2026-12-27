@@ -1255,6 +1255,49 @@ static noinline void fdt_set_kv(void *fdt, int ch, const char *k, const char *v)
 	(void)fdt_setprop(fdt, ch, k, v, (int)strlen(v) + 1);
 }
 
+#if !BOARD_IS_ZX279132
+/*
+ * True when [base, base+size) already overlaps any child of /reserved-memory in
+ * the target firmware DTB. ZTE/OpenWrt firmware DTBs commonly reserve a 2 MiB
+ * "buffer@8f800000" (0x8f800000..0x8fa00000) that swallows page 0x8f9ff000;
+ * adding our 4 KiB no-map node on top of it only produces a kernel
+ * "OF: reserved mem: OVERLAP DETECTED!" and gives no extra protection.
+ */
+static bool fdt_reserved_overlaps(void *fdt, int rm, u64 base, u64 size)
+{
+	int ac = 2, sc = 2, c;
+	const fdt32_t *p;
+
+	p = fdt_getprop(fdt, rm, "#address-cells", NULL);
+	if (p)
+		ac = (int)fdt32_to_cpu(*p);
+	p = fdt_getprop(fdt, rm, "#size-cells", NULL);
+	if (p)
+		sc = (int)fdt32_to_cpu(*p);
+	if (ac < 1 || ac > 2 || sc < 1 || sc > 2)
+		return true; /* unknown layout: do not add a potentially duplicate node */
+
+	for (c = fdt_first_subnode(fdt, rm); c >= 0; c = fdt_next_subnode(fdt, c)) {
+		const fdt32_t *reg;
+		int rl, i;
+		u64 rbase = 0, rsize = 0;
+
+		reg = fdt_getprop(fdt, c, "reg", &rl);
+		if (!reg || rl < (ac + sc) * 4)
+			continue;
+		for (i = 0; i < ac; i++)
+			rbase = (rbase << 32) | (u64)fdt32_to_cpu(reg[i]);
+		for (i = 0; i < sc; i++)
+			rsize = (rsize << 32) | (u64)fdt32_to_cpu(reg[ac + i]);
+		if (!rsize)
+			continue;
+		if (base < rbase + rsize && rbase < base + size)
+			return true;
+	}
+	return false;
+}
+#endif
+
 static noinline int handoff_to_linux_kernel(ulong k_load, ulong k_entry, ulong kern_len,
 				   u32 dtb_len, bool use_tramp)
 {
@@ -1735,13 +1778,15 @@ noinline int zwrt_boot_ram_image(const u8 *buf, u32 len, bool sync_dtb_parts)
 				}
 				if (rm >= 0) {
 					u64 pg_base = (u64)(ZWRT_WARM_COOKIE_ADDR & ~0xfffUL);
-					int wn = fdt_subnode_offset(fdt_dst, rm, "zwrt-warm-cookie@8f9ff000");
-					if (wn < 0)
-						wn = fdt_add_subnode(fdt_dst, rm, "zwrt-warm-cookie@8f9ff000");
-					if (wn >= 0) {
-						__be64 r64[2] = { cpu_to_be64(pg_base), cpu_to_be64(0x1000ULL) };
-						fdt_setprop(fdt_dst, wn, "reg", r64, sizeof(r64));
-						fdt_setprop(fdt_dst, wn, "no-map", NULL, 0);
+					if (!fdt_reserved_overlaps(fdt_dst, rm, pg_base, 0x1000ULL)) {
+						int wn = fdt_subnode_offset(fdt_dst, rm, "zwrt-warm-cookie@8f9ff000");
+						if (wn < 0)
+							wn = fdt_add_subnode(fdt_dst, rm, "zwrt-warm-cookie@8f9ff000");
+						if (wn >= 0) {
+							__be64 r64[2] = { cpu_to_be64(pg_base), cpu_to_be64(0x1000ULL) };
+							fdt_setprop(fdt_dst, wn, "reg", r64, sizeof(r64));
+							fdt_setprop(fdt_dst, wn, "no-map", NULL, 0);
+						}
 					}
 				}
 			}

@@ -219,6 +219,7 @@ static u32  g_2m_slot_b_off  = (BOARD_STOCK_ENV_SIZE == 0x00080000U) ? 0x0012000
 static u32  g_2m_cfg_off     = (BOARD_STOCK_ENV_SIZE == 0x00080000U) ? 0x00160000U : 0x001a0000U;
 static u32  g_2m_cfg_size    = (BOARD_STOCK_ENV_SIZE == 0x00080000U) ? 0x00020000U : 0x00060000U;
 static u32  g_2m_env_size    = BOARD_STOCK_ENV_SIZE;
+static bool g_tail_slot_active;
 
 static void zx_ensure_2m_env_probed(void)
 {
@@ -295,6 +296,47 @@ static void zx_ensure_2m_env_probed(void)
 		g_2m_env_size   = 0x00040000U;
 		g_2m_layout_ok  = true;
 	}
+
+	/*
+	 * Tail-slot layout detection (HX5-9saLite stock Stage-2 ends at 0x126660 so the
+	 * classic 2m-512k Slot A/Slot B cannot be used): a standalone uImage placed at
+	 * 0x00140000 occupies [0x140000, 0x180000), which overlaps the 2m-512k config
+	 * pool block [0x160000, 0x180000) and also covers half of the nominal Slot B.
+	 * If we booted from such an image, collapse the dual-slot model onto that single
+	 * tail slot (Slot A = Slot B = 0x140000) so WebUI /uboot-update, /set-ip LAN IP
+	 * persistence and slot listings all target the image that is actually booted,
+	 * never the Stage-2-overlapping classic offsets 0x0e0000/0x120000. Also disable
+	 * the ZWPT config pool completely so no code path can erase/overwrite the live
+	 * U-Boot image (its second block aliases the cfg pool), and do not advertise a
+	 * cfg-region to firmware.
+	 */
+	if (g_2m_layout_ok && g_2m_env_size == 0x00080000U &&
+	    g_2m_cfg_off == 0x00160000U) {
+		u8 ih[64];
+		u8 ecc = 0;
+
+		if (!zx_spifc_read_page_raw(0x00140000U / SPINAND_PAGE_SIZE, ih, 0, sizeof(ih), &ecc) &&
+		    ecc != 2 && be32_to_cpup((const __be32 *)ih) == 0x27051956U) {
+			u32 isz = be32_to_cpup((const __be32 *)(ih + 12));
+			u32 ld  = be32_to_cpup((const __be32 *)(ih + 16));
+			u32 ep  = be32_to_cpup((const __be32 *)(ih + 20));
+
+			if (isz >= 0x1000U && isz <= (0x00040000U - 64U) &&
+			    ld == ZWRT_UBOOT_TEXT_BASE && ep == ZWRT_UBOOT_TEXT_BASE) {
+				g_2m_slot_a_off = 0x00140000U;
+				g_2m_slot_b_off = 0x00140000U;
+				g_2m_cfg_off = 0;
+				g_2m_cfg_size = 0;
+				g_tail_slot_active = true;
+			}
+		}
+	}
+}
+
+bool zx_mtd1_tail_slot_active(void)
+{
+	zx_ensure_2m_env_probed();
+	return g_tail_slot_active;
 }
 
 u32 zx_mtd1_slot_a_off(void)     { zx_ensure_2m_env_probed(); return g_2m_slot_a_off; }
@@ -1206,6 +1248,8 @@ static u32 zx_cfg_pool_probe_blks(u32 out_blks[3])
 #endif
 #if BOARD_MTD1_SIZE == 0x00200000U
 	if (!zx_mtd1_layout_verified())
+		return 0;
+	if (g_tail_slot_active)
 		return 0;
 #endif
 	/*
@@ -3301,6 +3345,9 @@ int zwrt_update_uboot_slots(const u8 *uimg, u32 len, u8 slot_mask)
 		u32 b, p_idx;
 
 		if (!(slot_mask & slot_bits[s]))
+			continue;
+		/* Single-slot tail layout aliases Slot A and Slot B to the same offset */
+		if (s == 1 && slot_offs[1] == slot_offs[0])
 			continue;
 
 		g_slot_unlock_min_page = base_off / SPINAND_PAGE_SIZE;
