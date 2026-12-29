@@ -1031,6 +1031,16 @@ endif
 """
 
 
+# Per-board dual-slot offset override inside the 3 MiB boot partition.
+# G7716V6 factory layout: Stage-1 @0x0..0xda200 (S2 header @0x20010, len 0xb8000),
+# two identical 384 KiB signed blobs @0x140000 and @0x1a0000.  The classic 3m
+# Slot A (0x1c0000) collides with the second blob; the only virgin window is
+# [0x200000, 0x280000), so Slot A/B move there (Env @0x280000, cfg @0x2a0000).
+BOARD_SLOT_OVERRIDES = {
+    "g7716v6": (0x00200000, 0x00240000),
+}
+
+
 def emit_one_profile_header(b: dict) -> str:
     guard = f"_ZWRT_BOARD_PROFILE_{b['slug'].upper()}_H_"
     fence_mib = b["fence_start"] >> 20
@@ -1176,6 +1186,13 @@ def emit_one_profile_header(b: dict) -> str:
     else:
         out.append("#define BOARD_RO_PART_COUNT       0U")
         out.append('#define BOARD_RO_PART_ITEMS       { "", 0U, 0U, 0U }')
+
+    if b["slug"] in BOARD_SLOT_OVERRIDES:
+        sa, sb = BOARD_SLOT_OVERRIDES[b["slug"]]
+        out.append("")
+        out.append("/* Stock factory boot data leaves a board-specific virgin tail window */")
+        out.append(f"#define BOARD_UBOOT_SLOT_A_OFF    0x{sa:08x}U")
+        out.append(f"#define BOARD_UBOOT_SLOT_B_OFF    0x{sb:08x}U")
 
     out.append("")
     out.append(f"#endif /* {guard} */")
