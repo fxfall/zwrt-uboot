@@ -1120,6 +1120,66 @@ static void fdt_enable_stock_spifc(void *fdt)
 	}
 }
 
+/*
+ * True only when @off begins a real UBI image (not merely a PEB in the middle
+ * of one): the first page carries a UBI EC header and the page at its
+ * vid_hdr_offset carries a VID header for the layout volume (0x7fffefff).
+ */
+static bool zwrt_flash_offset_is_ubi_start(u32 off)
+{
+	u8 ec[32], vid[32];
+	u8 ecc = 0;
+	u32 vid_off, vol_id;
+
+	if (zx_spifc_read_page_raw(off / SPINAND_PAGE_SIZE, ec, 0, sizeof(ec), &ecc) ||
+	    ecc == 2 || memcmp(ec, "UBI#", 4))
+		return false;
+	vid_off = ((u32)ec[16] << 24) | ((u32)ec[17] << 16) |
+		  ((u32)ec[18] << 8) | (u32)ec[19];
+	if (vid_off < 32U || vid_off >= 0x4000U || ((off + vid_off) % SPINAND_PAGE_SIZE))
+		return false;
+	ecc = 0;
+	if (zx_spifc_read_page_raw((off + vid_off) / SPINAND_PAGE_SIZE, vid, 0, sizeof(vid), &ecc) ||
+	    ecc == 2 || memcmp(vid, "UBI!", 4))
+		return false;
+	vol_id = ((u32)vid[8] << 24) | ((u32)vid[9] << 16) |
+		 ((u32)vid[10] << 8) | (u32)vid[11];
+	return vol_id == 0x7fffefffU;
+}
+
+/*
+ * Does the FIT's own fixed-partitions table describe the UBI layout that is
+ * actually on flash right now?  Some units carry a stale G76P/ZWPT config
+ * table (e.g. 'unified-242m': kernel 16 MiB + ubi @0x1d00000) left behind by
+ * an earlier installation whose layout the flash no longer holds; rewriting
+ * the DTB to that table makes Linux attach UBI at the wrong offset and panic
+ * on root mount.  Trust the flash: when every rootfs/ubi partition of the
+ * DTB starts a genuine UBI layout volume, keep the DTB untouched.
+ */
+static bool fdt_partitions_match_flash_ubi(void *fdt, int parts_node)
+{
+	int sub, ubi_parts = 0;
+
+	fdt_for_each_subnode(sub, fdt, parts_node) {
+		const char *lbl = fdt_getprop(fdt, sub, "label", NULL);
+		int rlen = 0;
+		const fdt32_t *reg = fdt_getprop(fdt, sub, "reg", &rlen);
+		u32 p_off;
+
+		if (!lbl || !reg || rlen != 8)
+			continue;
+		if (strcmp(lbl, "rootfs") && strcmp(lbl, "ubi"))
+			continue;
+		p_off = be32_to_cpu(reg[0]);
+		if (!zx_spifc_range_is_writable(p_off, be32_to_cpu(reg[1])))
+			continue;
+		ubi_parts++;
+		if (!zwrt_flash_offset_is_ubi_start(p_off))
+			return false;
+	}
+	return ubi_parts > 0;
+}
+
 static void sync_fdt_partitions(void *fdt)
 {
 	struct zwpt_table tbl;
@@ -1143,6 +1203,15 @@ static void sync_fdt_partitions(void *fdt)
 		}
 	}
 #endif
+
+	if (parts_node >= 0 && fdt_partitions_match_flash_ubi(fdt, parts_node)) {
+		zwpt_get_table(&tbl, &is_custom);
+		if (is_custom)
+			printf("zwrtboot: FIT DTB partitions match on-flash UBI; keeping them (stale layout table '%s' ignored)\n",
+			       zwpt_active_layout_name());
+		fdt_pack(fdt);
+		return;
+	}
 
 	zwpt_get_table(&tbl, &is_custom);
 	if (!is_custom || !tbl.count || tbl.count > ZWPT_MAX_PARTS || parts_node < 0) {
