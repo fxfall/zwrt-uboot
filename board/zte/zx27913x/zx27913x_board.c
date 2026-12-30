@@ -445,6 +445,28 @@ noinline void zx_gpio_set_output(unsigned int gpio, int value)
 	writew(readw((void __iomem *)bank) | mask, (void __iomem *)bank);
 }
 
+#if IS_ENABLED(CONFIG_ZWRT_BOARD_G7615)
+/*
+ * G7615 V1 Wi-Fi 3.3V rail enable: WIFI_3DOT3V = bank3 bit6 (global GPIO54),
+ * active high. Without it the MT7916 endpoints never leave PCIe Detect.Quiet
+ * and Linux reports "Device not found".
+ *
+ * Raw MMIO on purpose: on ZX279132 zx_gpio_to_pin(54) == 54 falls inside the
+ * hard-locked SPIFC 52..57 range, so zx_gpio_set_output(54, 1) would silently
+ * bail out with -EPERM. The pinmux is deliberately left untouched: the stock
+ * boot chain already leaves this pad in GPIO mode and rewriting the 52..57
+ * mux would risk the SPI-NAND.
+ */
+static void zwrt_g7615_wifi_3v3_enable(void)
+{
+	ulong bank = ZX_GPIO_BASE + ((54UL >> 4) << 6);
+	u16 mask = BIT(54U & 0xfU);
+
+	writew(mask, (void __iomem *)(bank + 0x18));		      /* DO set */
+	writew(readw((void __iomem *)bank) | mask, (void __iomem *)bank); /* DIR=out */
+}
+#endif
+
 /* --- Per-Board Pad-Cfg, Dual LED Engine (SR vs Direct GPIO) & PHY_RST --- */
 #if BOARD_PAD_CFG_COUNT > 0
 static const struct zwrt_pad_cfg g_board_pad_cfgs[BOARD_PAD_CFG_COUNT] = {
@@ -983,6 +1005,9 @@ int board_late_init(void)
 
 	zx_wdt_pet_all();
 	zx_spifc_init();
+#if IS_ENABLED(CONFIG_ZWRT_BOARD_G7615)
+	zwrt_g7615_wifi_3v3_enable();
+#endif
 	(void)zwrt_psci_is_ready();
 	zx_eth_leds_init();
 
