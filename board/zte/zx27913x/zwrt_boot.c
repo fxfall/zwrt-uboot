@@ -1130,20 +1130,30 @@ static bool zwrt_flash_offset_is_ubi_start(u32 off)
 	u8 ec[32], vid[32];
 	u8 ecc = 0;
 	u32 vid_off, vol_id;
+	int r;
 
-	if (zx_spifc_read_page_raw(off / SPINAND_PAGE_SIZE, ec, 0, sizeof(ec), &ecc) ||
-	    ecc == 2 || memcmp(ec, "UBI#", 4))
+	r = zx_spifc_read_page_raw(off / SPINAND_PAGE_SIZE, ec, 0, sizeof(ec), &ecc);
+	if (r || ecc == 2 || memcmp(ec, "UBI#", 4)) {
+		printf("zwrtboot:   ubi probe @0x%x: ec r=%d ecc=%u magic=%02x%02x%02x%02x\n",
+		       off, r, ecc, ec[0], ec[1], ec[2], ec[3]);
 		return false;
+	}
 	vid_off = ((u32)ec[16] << 24) | ((u32)ec[17] << 16) |
 		  ((u32)ec[18] << 8) | (u32)ec[19];
-	if (vid_off < 32U || vid_off >= 0x4000U || ((off + vid_off) % SPINAND_PAGE_SIZE))
+	if (vid_off < 32U || vid_off >= 0x4000U || ((off + vid_off) % SPINAND_PAGE_SIZE)) {
+		printf("zwrtboot:   ubi probe @0x%x: bad vid_off=0x%x\n", off, vid_off);
 		return false;
+	}
 	ecc = 0;
-	if (zx_spifc_read_page_raw((off + vid_off) / SPINAND_PAGE_SIZE, vid, 0, sizeof(vid), &ecc) ||
-	    ecc == 2 || memcmp(vid, "UBI!", 4))
+	r = zx_spifc_read_page_raw((off + vid_off) / SPINAND_PAGE_SIZE, vid, 0, sizeof(vid), &ecc);
+	if (r || ecc == 2 || memcmp(vid, "UBI!", 4)) {
+		printf("zwrtboot:   ubi probe @0x%x: vid r=%d ecc=%u magic=%02x%02x%02x%02x\n",
+		       off, r, ecc, vid[0], vid[1], vid[2], vid[3]);
 		return false;
+	}
 	vol_id = ((u32)vid[8] << 24) | ((u32)vid[9] << 16) |
 		 ((u32)vid[10] << 8) | (u32)vid[11];
+	printf("zwrtboot:   ubi probe @0x%x: vid_off=0x%x vol_id=0x%x\n", off, vid_off, vol_id);
 	return vol_id == 0x7fffefffU;
 }
 
