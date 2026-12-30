@@ -336,8 +336,24 @@ void zx_pinctrl_mux_mdio0(void)
 	/* ZX279132 mdio0_pins: p2-16, p2-17 = pins 41, 42 -> mux 0 */
 	(void)zx_pinctrl_set_pin_mux(41U, 0U, false);
 	(void)zx_pinctrl_set_pin_mux(42U, 0U, false);
+#elif BOARD_IS_ZX279131
+	/* ZX279131 mdio0_pins: pins 35, 36 -> keep legacy mux 0 */
+	(void)zx_pinctrl_set_pin_mux(35U, 0U, false);
+	(void)zx_pinctrl_set_pin_mux(36U, 0U, false);
+#elif !BOARD_IS_GENERIC_PROBE && (BOARD_EXT_PHY_ADDR == 0xffU)
+	/* ZX279133 with only on-chip GE PHYs 0x0a..0x0d on MDIO0 (no external MDIO0
+	 * PHY, e.g. Skyworth SK-D849L): stock U-Boot's "external MDIO0 disabled"
+	 * path writes 0x10e20008[15:12] = 0xE -> pin35 (bits 13:14, width 2) = 3
+	 * (MDC), pin36 (bits 15:17, width 3) = 1 (MDIO).  Clearing [15:12] (mux 0)
+	 * is the external-MDIO0-enabled path and leaves the on-chip GE PHYs
+	 * unreachable on SK-D849L (GE link never comes up in U-Boot).
+	 */
+	(void)zx_pinctrl_set_pin_mux(35U, 3U, false);
+	(void)zx_pinctrl_set_pin_mux(36U, 1U, false);
 #else
-	/* ZX279133 mdio0_pins: p2-10, p2-11 = pins 35, 36 -> mux 0 */
+	/* ZX279133 with an external MDIO0 PHY: p2-10, p2-11 = pins 35, 36 -> mux 0
+	 * (matches Linux pinctrl-zx279133 mdio0_pins).
+	 */
 	(void)zx_pinctrl_set_pin_mux(35U, 0U, false);
 	(void)zx_pinctrl_set_pin_mux(36U, 0U, false);
 #endif
