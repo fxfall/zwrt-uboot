@@ -1171,11 +1171,16 @@ static bool fdt_partitions_match_flash_ubi(void *fdt, int parts_node)
 		if (strcmp(lbl, "rootfs") && strcmp(lbl, "ubi"))
 			continue;
 		p_off = be32_to_cpu(reg[0]);
-		if (!zx_spifc_range_is_writable(p_off, be32_to_cpu(reg[1])))
+		if (!zx_spifc_range_is_writable(p_off, be32_to_cpu(reg[1]))) {
+			printf("zwrtboot:   dtb part %s @0x%x not writable\n", lbl, p_off);
 			continue;
+		}
 		ubi_parts++;
-		if (!zwrt_flash_offset_is_ubi_start(p_off))
+		if (!zwrt_flash_offset_is_ubi_start(p_off)) {
+			printf("zwrtboot:   dtb part %s @0x%x has no UBI layout volume\n", lbl, p_off);
 			return false;
+		}
+		printf("zwrtboot:   dtb part %s @0x%x ok UBI layout volume\n", lbl, p_off);
 	}
 	return ubi_parts > 0;
 }
