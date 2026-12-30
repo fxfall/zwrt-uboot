@@ -266,6 +266,12 @@ def run_tests(uimg_paths: list):
     hx5_uimg = next((p for p in uimg_paths if "hx5_9salite" in os.path.basename(p)), None)
     if hx5_uimg and os.path.isfile(builder):
         with tempfile.TemporaryDirectory(prefix="zwrt_inst_hx5_") as td:
+            # 5d/5e share this synthetic uImage; define it here so the CI
+            # "test_zwrt_uboot_host.py out/*.uimg" run (which always reaches
+            # this branch via the hx5_9salite artifact) does not NameError.
+            dummy = make_dummy_uimg()
+            f_uimg = os.path.join(td, "dummy.uimg")
+            open(f_uimg, "wb").write(dummy)
             inst_hx5 = os.path.join(td, "inst-hx5_9salite")
             subprocess.run([builder, "--host", "--board", "hx5_9salite", hx5_uimg, inst_hx5],
                            check=True, stdout=subprocess.DEVNULL)
