@@ -1121,40 +1121,49 @@ static void fdt_enable_stock_spifc(void *fdt)
 }
 
 /*
- * True only when @off begins a real UBI image (not merely a PEB in the middle
- * of one): the first page carries a UBI EC header and the page at its
- * vid_hdr_offset carries a VID header for the layout volume (0x7fffefff).
+ * Read the UBI EC header of the erase block at @off and return its image_seq.
+ * Only fields that survive any UBI state are checked: a PEB that was erased
+ * and is currently unused still keeps an EC header but has no VID header, so
+ * the VID/layout volume must not be required here.
+ */
+static bool zwrt_flash_read_ec(u32 off, u32 *seq)
+{
+	u8 ec[32];
+	u8 ecc = 0;
+	u32 vid_off, data_off;
+
+	if (zx_spifc_read_page_raw(off / SPINAND_PAGE_SIZE, ec, 0, sizeof(ec), &ecc) ||
+	    ecc == 2 || memcmp(ec, "UBI#", 4) || ec[4] != 1)
+		return false;
+	vid_off = ((u32)ec[16] << 24) | ((u32)ec[17] << 16) |
+		  ((u32)ec[18] << 8) | (u32)ec[19];
+	data_off = ((u32)ec[20] << 24) | ((u32)ec[21] << 16) |
+		   ((u32)ec[22] << 8) | (u32)ec[23];
+	if ((vid_off % SPINAND_PAGE_SIZE) || (data_off % SPINAND_PAGE_SIZE) ||
+	    vid_off >= data_off || data_off > SPINAND_BLK_SIZE)
+		return false;
+	*seq = ((u32)ec[24] << 24) | ((u32)ec[25] << 16) |
+	       ((u32)ec[26] << 8) | (u32)ec[27];
+	return true;
+}
+
+/*
+ * True only when @off is the first erase block of a UBI image on flash: its
+ * EC header is valid and the preceding PEB does not belong to the same image
+ * (no UBI EC header, or a different image_seq).  A PEB in the middle of an
+ * image is rejected because its predecessor carries the same image_seq.
  */
 static bool zwrt_flash_offset_is_ubi_start(u32 off)
 {
-	u8 ec[32], vid[32];
-	u8 ecc = 0;
-	u32 vid_off, vol_id;
-	int r;
+	u32 seq, prev_seq;
 
-	r = zx_spifc_read_page_raw(off / SPINAND_PAGE_SIZE, ec, 0, sizeof(ec), &ecc);
-	if (r || ecc == 2 || memcmp(ec, "UBI#", 4)) {
-		printf("zwrtboot:   ubi probe @0x%x: ec r=%d ecc=%u magic=%02x%02x%02x%02x\n",
-		       off, r, ecc, ec[0], ec[1], ec[2], ec[3]);
+	if (!zwrt_flash_read_ec(off, &seq))
 		return false;
-	}
-	vid_off = ((u32)ec[16] << 24) | ((u32)ec[17] << 16) |
-		  ((u32)ec[18] << 8) | (u32)ec[19];
-	if (vid_off < 32U || vid_off >= 0x4000U || ((off + vid_off) % SPINAND_PAGE_SIZE)) {
-		printf("zwrtboot:   ubi probe @0x%x: bad vid_off=0x%x\n", off, vid_off);
+	if (off >= SPINAND_BLK_SIZE &&
+	    zwrt_flash_read_ec(off - SPINAND_BLK_SIZE, &prev_seq) &&
+	    prev_seq == seq)
 		return false;
-	}
-	ecc = 0;
-	r = zx_spifc_read_page_raw((off + vid_off) / SPINAND_PAGE_SIZE, vid, 0, sizeof(vid), &ecc);
-	if (r || ecc == 2 || memcmp(vid, "UBI!", 4)) {
-		printf("zwrtboot:   ubi probe @0x%x: vid r=%d ecc=%u magic=%02x%02x%02x%02x\n",
-		       off, r, ecc, vid[0], vid[1], vid[2], vid[3]);
-		return false;
-	}
-	vol_id = ((u32)vid[8] << 24) | ((u32)vid[9] << 16) |
-		 ((u32)vid[10] << 8) | (u32)vid[11];
-	printf("zwrtboot:   ubi probe @0x%x: vid_off=0x%x vol_id=0x%x\n", off, vid_off, vol_id);
-	return vol_id == 0x7fffefffU;
+	return true;
 }
 
 /*
@@ -1164,7 +1173,7 @@ static bool zwrt_flash_offset_is_ubi_start(u32 off)
  * an earlier installation whose layout the flash no longer holds; rewriting
  * the DTB to that table makes Linux attach UBI at the wrong offset and panic
  * on root mount.  Trust the flash: when every rootfs/ubi partition of the
- * DTB starts a genuine UBI layout volume, keep the DTB untouched.
+ * DTB starts a genuine UBI image, keep the DTB untouched.
  */
 static bool fdt_partitions_match_flash_ubi(void *fdt, int parts_node)
 {
@@ -1187,10 +1196,10 @@ static bool fdt_partitions_match_flash_ubi(void *fdt, int parts_node)
 		}
 		ubi_parts++;
 		if (!zwrt_flash_offset_is_ubi_start(p_off)) {
-			printf("zwrtboot:   dtb part %s @0x%x has no UBI layout volume\n", lbl, p_off);
+			printf("zwrtboot:   dtb part %s @0x%x is not a UBI image start\n", lbl, p_off);
 			return false;
 		}
-		printf("zwrtboot:   dtb part %s @0x%x ok UBI layout volume\n", lbl, p_off);
+		printf("zwrtboot:   dtb part %s @0x%x starts a UBI image\n", lbl, p_off);
 	}
 	return ubi_parts > 0;
 }
