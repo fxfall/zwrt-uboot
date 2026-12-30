@@ -19,6 +19,26 @@ file_size() {
   stat -c%s "$1" 2>/dev/null || stat -f%z "$1"
 }
 
+# Keep a complete failure bundle in OUT_DIR so CI can upload it even when the
+# step aborts early (the workflow uploads out/diagnostics/** with if: always()).
+DIAG_DIR="${OUT_DIR}/diagnostics"
+dump_diagnostics() {
+  local slug="$1" bdir="$2" wlog="$3" reason="$4"
+  mkdir -p "${DIAG_DIR}"
+  echo "ERROR: ${reason} on zte_${slug}_defconfig" >&2
+  if [[ -s "${wlog}" ]]; then
+    cp "${wlog}" "${DIAG_DIR}/warn_${slug}.log"
+  fi
+  if [[ -f "${bdir}/.config" ]]; then
+    cp "${bdir}/.config" "${DIAG_DIR}/config_${slug}"
+  fi
+  if [[ -f "${bdir}/u-boot" ]] && command -v "${CROSS_COMPILE}size" >/dev/null 2>&1; then
+    "${CROSS_COMPILE}size" "${bdir}/u-boot" > "${DIAG_DIR}/size_${slug}.txt" 2>&1 || true
+    cat "${DIAG_DIR}/size_${slug}.txt" >&2
+  fi
+  echo "Diagnostics written to ${DIAG_DIR}/" >&2
+}
+
 MAKE_HOST_ARGS=()
 if [[ "$(uname -s)" == "Darwin" ]]; then
   OSSL_PREFIX="${OPENSSL_PREFIX:-$(brew --prefix openssl@3 2>/dev/null || echo /opt/homebrew/opt/openssl@3)}"
@@ -59,14 +79,14 @@ for slug in "${TARGETS[@]}"; do
   bdir="${OUT_DIR}/build_${slug}"
   wlog="${OUT_DIR}/warn_${slug}.log"
   rm -rf "${bdir}" "${wlog}"
+  printf '  [BUILD] zte_%s_defconfig (JOBS=%s)\n' "${slug}" "${JOBS}"
   "${MAKE}" O="${bdir}" CROSS_COMPILE="${CROSS_COMPILE}" "zte_${slug}_defconfig" >/dev/null
   "${MAKE}" O="${bdir}" CROSS_COMPILE="${CROSS_COMPILE}" "${MAKE_HOST_ARGS[@]}" -j"${JOBS}" u-boot.bin >/dev/null 2>"${wlog}"
   if grep -i "warning:" "${wlog}" | grep -qvE "tools/(relocate-rela|proftool|imagetool)\.c|ignoring duplicate libraries|-Wmacro-redefined|/Library/Developer/CommandLineTools/SDKs/"; then
-    echo "ERROR: Compiler warning(s) detected on zte_${slug}_defconfig:" >&2
+    dump_diagnostics "${slug}" "${bdir}" "${wlog}" "Compiler warning(s) detected"
     cat "${wlog}" >&2
     exit 1
   fi
-  rm -f "${wlog}"
 
   base_slug="${slug%_probe}"
   soc="$(python3 -c '
@@ -99,11 +119,13 @@ print("zx279132" if "132" in slug else "zx279133")
 
   sz="$(file_size "${uimg}")"
   if (( sz > 262144 )); then
-    echo "ERROR: ${uimg} (${sz} B) exceeds 256 KiB slot limit!" >&2
+    dump_diagnostics "${slug}" "${bdir}" "${wlog}" \
+      "${uimg} (${sz} B) exceeds 256 KiB slot limit by $((sz - 262144)) B"
     exit 1
   fi
   "${CROSS_COMPILE}objdump" -t "${bdir}/u-boot" > "${uimg%.uimg}.sym"
   printf "  [OK] %-56s %6d B (headroom %5d B)\n" "$(basename "${uimg}")" "${sz}" "$((262144 - sz))"
+  rm -f "${wlog}"
 done
 
 "${CROSS_COMPILE}gcc" -static -Os -s -Wall -Wextra -Werror \
