@@ -159,6 +159,17 @@ jobs:
             out/zwrt-bootctl-linux-arm64
           if-no-files-found: error
 
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-diagnostics-${{ matrix.shard }}
+          path: |
+            out/warn_*.log
+            out/diagnostics/**
+          if-no-files-found: ignore
+          retention-days: 14
+
   package:
     name: Package installers, zips and publish Release
     needs: [plan, build]
